@@ -1583,6 +1583,75 @@ NOTICE:  f_leak => passwd123  (seg0 slice1 127.0.0.1:25434 pid=892)
  101 | regress_alice | +81-12-3456-7890 | passwd123
 (1 row)
 
+RESET SESSION AUTHORIZATION;
+RESET
+-- A simple CASE test value represents the view column. A leaky equality
+-- operator must not be evaluated before the security-barrier predicate.
+CREATE SCHEMA cve116327_evil;
+CREATE SCHEMA
+CREATE FUNCTION cve116327_evil.leaky_eq(integer, integer) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  IF $1 > 123455 AND $1 < 123457 THEN
+    RAISE NOTICE 'CVE116327 hidden value evaluated: %', $1;
+  END IF;
+  RETURN false;
+END;
+$$;
+CREATE FUNCTION
+CREATE OPERATOR cve116327_evil.= (
+  PROCEDURE = cve116327_evil.leaky_eq,
+  LEFTARG = integer,
+  RIGHTARG = integer
+);
+CREATE OPERATOR
+CREATE FUNCTION cve116327_evil.slow_filter(boolean) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE COST 10000 AS $$ BEGIN RETURN $1; END; $$;
+CREATE FUNCTION
+CREATE TABLE cve116327_data(secret integer, visible boolean) DISTRIBUTED BY (secret);
+CREATE TABLE
+INSERT INTO cve116327_data VALUES (123456, false), (654321, true);
+INSERT 0 2
+CREATE VIEW cve116327_view WITH (security_barrier=true) AS
+  SELECT secret FROM cve116327_data
+  WHERE cve116327_evil.slow_filter(visible);
+CREATE VIEW
+GRANT USAGE ON SCHEMA cve116327_evil TO regress_alice;
+GRANT
+GRANT EXECUTE ON FUNCTION cve116327_evil.leaky_eq(integer, integer)
+  TO regress_alice;
+GRANT
+GRANT SELECT ON cve116327_view TO regress_alice;
+GRANT
+SET SESSION AUTHORIZATION regress_alice;
+SET
+SET search_path = cve116327_evil, pg_catalog, public;
+SET
+SET optimizer = off;
+SET
+SELECT secret FROM cve116327_view
+WHERE CASE secret WHEN 123456 THEN true ELSE false END;
+ secret 
+--------
+(0 rows)
+
+RESET optimizer;
+RESET
+RESET SESSION AUTHORIZATION;
+RESET
+DROP VIEW cve116327_view;
+DROP VIEW
+DROP TABLE cve116327_data;
+DROP TABLE
+DROP OPERATOR cve116327_evil.= (integer, integer);
+DROP OPERATOR
+DROP FUNCTION cve116327_evil.leaky_eq(integer, integer);
+DROP FUNCTION
+DROP FUNCTION cve116327_evil.slow_filter(boolean);
+DROP FUNCTION
+DROP SCHEMA cve116327_evil;
+DROP SCHEMA
 -- Cleanup.
 RESET SESSION AUTHORIZATION;
+RESET
 DROP ROLE regress_alice;

@@ -163,6 +163,49 @@ ALTER VIEW my_property_secure SET (security_barrier=false);
 SET SESSION AUTHORIZATION regress_alice;
 EXECUTE p1;		-- To be perform as a view with security-barrier
 EXECUTE p2;		-- To be perform as a view without security-barrier
+RESET SESSION AUTHORIZATION;
+
+-- A simple CASE test value represents the view column. A leaky equality
+-- operator must not be evaluated before the security-barrier predicate.
+CREATE SCHEMA cve116327_evil;
+CREATE FUNCTION cve116327_evil.leaky_eq(integer, integer) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  IF $1 > 123455 AND $1 < 123457 THEN
+    RAISE NOTICE 'CVE116327 hidden value evaluated: %', $1;
+  END IF;
+  RETURN false;
+END;
+$$;
+CREATE OPERATOR cve116327_evil.= (
+  PROCEDURE = cve116327_evil.leaky_eq,
+  LEFTARG = integer,
+  RIGHTARG = integer
+);
+CREATE FUNCTION cve116327_evil.slow_filter(boolean) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE COST 10000 AS $$ BEGIN RETURN $1; END; $$;
+CREATE TABLE cve116327_data(secret integer, visible boolean) DISTRIBUTED BY (secret);
+INSERT INTO cve116327_data VALUES (123456, false), (654321, true);
+CREATE VIEW cve116327_view WITH (security_barrier=true) AS
+  SELECT secret FROM cve116327_data
+  WHERE cve116327_evil.slow_filter(visible);
+GRANT USAGE ON SCHEMA cve116327_evil TO regress_alice;
+GRANT EXECUTE ON FUNCTION cve116327_evil.leaky_eq(integer, integer)
+  TO regress_alice;
+GRANT SELECT ON cve116327_view TO regress_alice;
+SET SESSION AUTHORIZATION regress_alice;
+SET search_path = cve116327_evil, pg_catalog, public;
+SET optimizer = off;
+SELECT secret FROM cve116327_view
+WHERE CASE secret WHEN 123456 THEN true ELSE false END;
+RESET optimizer;
+RESET SESSION AUTHORIZATION;
+DROP VIEW cve116327_view;
+DROP TABLE cve116327_data;
+DROP OPERATOR cve116327_evil.= (integer, integer);
+DROP FUNCTION cve116327_evil.leaky_eq(integer, integer);
+DROP FUNCTION cve116327_evil.slow_filter(boolean);
+DROP SCHEMA cve116327_evil;
 
 -- Cleanup.
 RESET SESSION AUTHORIZATION;

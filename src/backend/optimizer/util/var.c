@@ -78,6 +78,7 @@ static bool pull_varnos_walker(Node *node,
 static bool pull_varattnos_walker(Node *node, pull_varattnos_context *context);
 static bool pull_vars_walker(Node *node, pull_vars_context *context);
 static bool contain_var_clause_walker(Node *node, void *context);
+static bool contain_var_or_representative_walker(Node *node, void *context);
 static bool contain_vars_of_level_walker(Node *node, int *sublevels_up);
 static bool locate_var_of_level_walker(Node *node,
 									   locate_var_of_level_context *context);
@@ -517,6 +518,56 @@ contain_var_clause_walker(Node *node, void *context)
 		/* else fall through to check the contained expr */
 	}
 	return expression_tree_walker(node, contain_var_clause_walker, context);
+}
+
+
+/*
+ * contain_var_or_representative
+ *	 Recursively scan a clause for current-level Vars and nodes that might
+ *	 represent a Var value from elsewhere in the expression tree.
+ *
+ * This is like contain_var_clause(), but also treats CaseTestExpr and
+ * non-external Params as variables.  Leakproofness checks use it
+ * conservatively: a false positive is preferable to a false negative.
+ * Upper-level Vars and PlaceHolderVars follow contain_var_clause() semantics;
+ * only current-level values are relevant to the security barrier being tested.
+ *
+ * Does not examine subqueries, so use only after sublinks become subplans.
+ */
+bool
+contain_var_or_representative(Node *node)
+{
+	return contain_var_or_representative_walker(node, NULL);
+}
+
+static bool
+contain_var_or_representative_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Var))
+	{
+		if (((Var *) node)->varlevelsup == 0)
+			return true;
+		return false;
+	}
+	if (IsA(node, CurrentOfExpr))
+		return true;
+	if (IsA(node, PlaceHolderVar))
+	{
+		if (((PlaceHolderVar *) node)->phlevelsup == 0)
+			return true;
+	}
+	if (IsA(node, CaseTestExpr))
+		return true;
+	if (IsA(node, Param))
+	{
+		if (((Param *) node)->paramkind == PARAM_EXTERN)
+			return false;
+		return true;
+	}
+	return expression_tree_walker(node,
+								  contain_var_or_representative_walker, context);
 }
 
 
